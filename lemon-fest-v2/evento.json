@@ -20,8 +20,8 @@
     "precio": 90000,
     "maximo": 10
   },
-  "mostrarVendidasEn": "tanda1",
-  "mostrarQuedanEn": "tanda5",
+  "mostrarVendidasEn": "",
+  "mostrarQuedanEn": "",
   "transferencia": {
     "habilitada": true,
     "alias": "lemonfest2026",
