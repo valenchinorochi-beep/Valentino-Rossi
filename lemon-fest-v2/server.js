@@ -62,7 +62,21 @@ const TANDAS = EVENTO.tandas.map((t) => ({
   inicio: Date.parse(`${t.desde}T${t.desdeHora || '00:00'}:00${TZ}`),
   fin: t.hastaHora ? Date.parse(`${t.hasta}T${t.hastaHora}:00${TZ}`) - 1 : Date.parse(`${t.hasta}T23:59:59.999${TZ}`),
 }));
-const PROMO = EVENTO.promo || null;
+// Promos por tanda: "promos": [{ tanda, cantidad, precio, maximo }] (maximo vacío = sin tope, solo el cupo)
+const PROMOS = [].concat(EVENTO.promos || [], EVENTO.promo ? [EVENTO.promo] : [])
+  .filter((p) => p && p.tanda && p.cantidad > 1 && p.precio > 0)
+  .map((p) => ({ ...p, maximo: Number.isFinite(Number(p.maximo)) && p.maximo !== null && p.maximo !== '' ? Number(p.maximo) : Infinity }));
+const promoDe = (tandaId) => PROMOS.find((p) => p.tanda === tandaId) || null;
+// Cuántos "packs" de promo entran en una compra de n entradas
+function packsPara(n, promo) {
+  if (!promo) return 0;
+  return Math.max(0, Math.min(Math.floor(n / promo.cantidad), promo.quedan ?? Infinity));
+}
+function totalCompra(n, tanda, promo) {
+  const packs = packsPara(n, promo);
+  if (!packs) return { packs: 0, total: n * tanda.precio };
+  return { packs, total: packs * promo.precio + (n - packs * promo.cantidad) * tanda.precio };
+}
 const INVITACION = { id: 'invitacion', nombre: 'Invitación', precio: 0 };
 const tipoPorId = (id) => (id === INVITACION.id ? INVITACION : TANDAS.find((t) => t.id === id));
 const ddmm = (iso) => iso.split('-').reverse().slice(0, 2).join('/');
@@ -79,8 +93,8 @@ async function ocupadasPorTanda() {
   for (const r of rows) m[r.tipo] = Number(r.n);
   return m;
 }
-async function promosUsadas() {
-  const rows = await db.all(`SELECT COUNT(*) AS n FROM orders WHERE promo = 1 AND ${OCUPA}`, paramsOcupa());
+async function promosUsadas(tandaId) {
+  const rows = await db.all(`SELECT COALESCE(SUM(promo),0) AS n FROM orders WHERE promo > 0 AND tipo = $3 AND ${OCUPA}`, [...paramsOcupa(), tandaId]);
   return Number(rows[0].n);
 }
 
@@ -96,9 +110,10 @@ async function estadoVenta() {
     // La 1ra tanda abre en su fecha. Las demás abren en su fecha o antes, si la anterior se agotó.
     if (t < tanda.inicio && i === 0) return { estado: 'proxima', abre: tanda.inicio };
     const res = { estado: 'abierta', tanda, indice: i, restantes, siguiente: TANDAS[i + 1] || null };
-    if (PROMO && PROMO.tanda === tanda.id && restantes >= PROMO.cantidad) {
-      const quedan = PROMO.maximo - (await promosUsadas());
-      if (quedan > 0) res.promo = { cantidad: PROMO.cantidad, precio: PROMO.precio, quedan };
+    const pr = promoDe(tanda.id);
+    if (pr && restantes >= pr.cantidad) {
+      const quedan = pr.maximo === Infinity ? Infinity : pr.maximo - (await promosUsadas(tanda.id));
+      if (quedan > 0) res.promo = { cantidad: pr.cantidad, precio: pr.precio, quedan };
     }
     return res;
   }
@@ -271,7 +286,7 @@ app.get('/api/evento', async (req, res) => {
       out.vendidas = Number(r[0].n);
     }
     if (EVENTO.mostrarQuedanEn === t.id) out.quedan = v.restantes;
-    if (v.promo) out.promo = v.promo;
+    if (v.promo) out.promo = { ...v.promo, quedan: v.promo.quedan === Infinity ? null : v.promo.quedan };
   }
   res.json(out);
 });
@@ -310,15 +325,15 @@ app.post('/api/ordenes', async (req, res) => {
     if (v.estado !== 'abierta') return res.status(400).json({ error: 'La venta no está abierta en este momento' });
     const tipo = v.tanda;
     if (cantidad > v.restantes) return res.status(409).json({ error: `Solo quedan ${v.restantes} entradas a este precio` });
-    const esPromo = !!(v.promo && cantidad === v.promo.cantidad);
-    const total = esPromo ? v.promo.precio : tipo.precio * cantidad;
+    const { packs, total } = totalCompra(cantidad, tipo, v.promo);
+    const esPromo = packs > 0;
 
     const id = nuevoId();
     const comprador = asistentes[0];
     await db.all(
       `INSERT INTO orders (id, created_at, nombre, email, dni, telefono, tipo, cantidad, total, metodo, estado, asistentes, promo)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pendiente',$11,$12)`,
-      [id, now(), `${comprador.nombre} ${comprador.apellido}`, email, comprador.dni, telefono, tipo.id, cantidad, total, metodo, JSON.stringify(asistentes), esPromo ? 1 : 0]
+      [id, now(), `${comprador.nombre} ${comprador.apellido}`, email, comprador.dni, telefono, tipo.id, cantidad, total, metodo, JSON.stringify(asistentes), packs]
     );
     const nombre = `${comprador.nombre} ${comprador.apellido}`;
 
@@ -326,9 +341,10 @@ app.post('/api/ordenes', async (req, res) => {
 
     // Mercado Pago Checkout Pro
     const pref = {
-      items: [esPromo
-        ? { id: 'promo', title: `${EVENTO.nombre} - Promo ${cantidad} entradas (${tipo.nombre})`, quantity: 1, unit_price: total, currency_id: EVENTO.moneda || 'ARS' }
-        : { id: tipo.id, title: `${EVENTO.nombre} - Entrada (${tipo.nombre})`, quantity: cantidad, unit_price: tipo.precio, currency_id: EVENTO.moneda || 'ARS' }],
+      items: [
+        ...(packs ? [{ id: 'promo', title: `${EVENTO.nombre} - Promo ${v.promo.cantidad} entradas (${tipo.nombre})`, quantity: packs, unit_price: v.promo.precio, currency_id: EVENTO.moneda || 'ARS' }] : []),
+        ...(cantidad - packs * (v.promo?.cantidad || 0) > 0 ? [{ id: tipo.id, title: `${EVENTO.nombre} - Entrada (${tipo.nombre})`, quantity: cantidad - packs * (v.promo?.cantidad || 0), unit_price: tipo.precio, currency_id: EVENTO.moneda || 'ARS' }] : []),
+      ],
       payer: { name: nombre, email },
       external_reference: id,
       back_urls: {
@@ -411,7 +427,7 @@ app.post('/webhook/mp', async (req, res) => {
 async function ordenPublica(o) {
   const out = {
     id: o.id, nombre: o.nombre, email: o.email, tipo: tipoPorId(o.tipo)?.nombre || o.tipo,
-    cantidad: o.cantidad, total: o.total, metodo: o.metodo, estado: o.estado, promo: Number(o.promo) === 1,
+    cantidad: o.cantidad, total: o.total, metodo: o.metodo, estado: o.estado, promo: Number(o.promo) > 0,
     tieneComprobante: !!o.comprobante, mailEnviado: !!o.email_enviado, mailActivo: MAIL_ON, evento: { nombre: EVENTO.nombre, fecha: EVENTO.fecha, lugar: EVENTO.lugar },
     moneda: EVENTO.moneda,
   };
@@ -483,16 +499,17 @@ app.get('/api/admin/resumen', requiere('admin'), async (req, res) => {
     const r = await db.all(`SELECT COUNT(*) AS vendidas, COUNT(used_at) AS ingresaron FROM tickets WHERE tipo = $1`, [t.id]);
     porTipo.push({ id: t.id, nombre: t.nombre, precio: t.precio, cupo: t.cupo || null, desde: t.desde, hasta: t.hasta, hastaTexto: t.desde ? textoHasta(t) : '', actual: v.tanda?.id === t.id, vendidas: Number(r[0].vendidas), ingresaron: Number(r[0].ingresaron) });
   }
-  let promo = null;
-  if (PROMO) {
-    const r = await db.all(`SELECT COUNT(*) AS n FROM orders WHERE promo = 1 AND estado = 'pagado'`);
-    promo = { usadas: Number(r[0].n), maximo: PROMO.maximo, cantidad: PROMO.cantidad, precio: PROMO.precio, tanda: tipoPorId(PROMO.tanda)?.nombre };
+  const promos = [];
+  for (const p of PROMOS) {
+    const r = await db.all(`SELECT COALESCE(SUM(promo),0) AS n FROM orders WHERE promo > 0 AND tipo = $1 AND estado = 'pagado'`, [p.tanda]);
+    promos.push({ usadas: Number(r[0].n), maximo: p.maximo === Infinity ? null : p.maximo, cantidad: p.cantidad, precio: p.precio, tanda: tipoPorId(p.tanda)?.nombre });
   }
+  const promo = promos[0] || null;
   const tot = await db.all(`SELECT COUNT(*) AS vendidas, COUNT(used_at) AS ingresaron FROM tickets`);
   const rec = await db.all(`SELECT COALESCE(SUM(total),0) AS s FROM orders WHERE estado = 'pagado'`);
   const pend = await db.all(`SELECT COUNT(*) AS n FROM orders WHERE estado = 'pendiente' AND metodo = 'transfer' AND comprobante IS NOT NULL`);
   res.json({
-    porTipo, promo, cupoTotal: TANDAS.reduce((s, t) => s + (t.cupo || 0), 0) || null, vendidas: Number(tot[0].vendidas), ingresaron: Number(tot[0].ingresaron),
+    porTipo, promo, promos, cupoTotal: TANDAS.reduce((s, t) => s + (t.cupo || 0), 0) || null, vendidas: Number(tot[0].vendidas), ingresaron: Number(tot[0].ingresaron),
     recaudado: Number(rec[0].s), transferenciasARevisar: Number(pend[0].n), moneda: EVENTO.moneda,
   });
 });
@@ -630,7 +647,7 @@ app.get('/api/admin/ordenes', requiere('admin'), async (req, res) => {
   const seg = await seguidores();
   const hayLista = seg.set.size > 0;
   const marcar = (lista) => lista.map((a) => ({ ...a, sigue: !a.instagram ? null : hayLista ? seg.set.has(a.instagram) : null }));
-  res.json(rows.map((r) => ({ ...r, asistentes: marcar(parse(r.asistentes)), promo: Number(r.promo) === 1, email_enviado: r.email_enviado ? Number(r.email_enviado) : null, created_at: Number(r.created_at), paid_at: r.paid_at ? Number(r.paid_at) : null, tipoNombre: tipoPorId(r.tipo)?.nombre || r.tipo })));
+  res.json(rows.map((r) => ({ ...r, asistentes: marcar(parse(r.asistentes)), promo: Number(r.promo) > 0, promoPacks: Number(r.promo) || 0, email_enviado: r.email_enviado ? Number(r.email_enviado) : null, created_at: Number(r.created_at), paid_at: r.paid_at ? Number(r.paid_at) : null, tipoNombre: tipoPorId(r.tipo)?.nombre || r.tipo })));
 });
 
 app.get('/api/admin/ordenes/:id/comprobante', requiere('admin'), async (req, res) => {

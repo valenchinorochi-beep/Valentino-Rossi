@@ -119,7 +119,7 @@ function mostrarVenta() {
   if (ev.promo) {
     const p = ev.promo;
     $('promo-txt').innerHTML = `<b>${p.cantidad} entradas por ${fmt(p.precio)}</b><br><span class="muted">Sale ${fmt(p.precio / p.cantidad)} cada una en vez de ${fmt(t.precio)}</span>`;
-    $('promo-quedan').textContent = p.quedan === 1 ? '¡Queda 1 promo!' : `Quedan ${p.quedan} promos`;
+    $('promo-quedan').textContent = p.quedan == null ? '👯 ¡Armá tu grupo!' : p.quedan === 1 ? '¡Queda 1 promo!' : `Quedan ${p.quedan} promos`;
     $('promo').style.display = 'block';
     $('promo-btn').onclick = () => { $('cantidad').value = p.cantidad; cambiarCantidad(); $('personas').scrollIntoView({ behavior: 'smooth' }); };
   }
@@ -175,8 +175,13 @@ function cambiarCantidad() {
 function total() {
   const n = Number($('cantidad').value);
   const normal = ev.tanda.precio * n;
-  if (ev.promo && n === ev.promo.cantidad) {
-    $('total').innerHTML = `<s class="muted" style="font-weight:600;font-size:16px">${fmt(normal)}</s> ${fmt(ev.promo.precio)}`;
+  const p = ev.promo;
+  const packs = p ? Math.min(Math.floor(n / p.cantidad), p.quedan == null ? Infinity : p.quedan) : 0;
+  if (packs > 0) {
+    const resto = n - packs * p.cantidad;
+    const conPromo = packs * p.precio + resto * ev.tanda.precio;
+    $('total').innerHTML = `<s class="muted" style="font-weight:600;font-size:16px">${fmt(normal)}</s> ${fmt(conPromo)}`;
+    $('promo-aplicada').textContent = resto ? `🍋 ¡Promo aplicada! (${p.cantidad} en promo + ${resto} a ${fmt(ev.tanda.precio)})` : '🍋 ¡Promo aplicada!';
     $('promo-aplicada').style.display = 'block';
   } else {
     $('total').textContent = fmt(normal);
