@@ -61,6 +61,8 @@ async function init() {
     used_by TEXT
   )`);
   await impl.all(`CREATE INDEX IF NOT EXISTS tickets_order ON tickets(order_id)`);
+  await impl.all(`CREATE TABLE IF NOT EXISTS ig_seguidores (username TEXT PRIMARY KEY)`);
+  await impl.all(`CREATE TABLE IF NOT EXISTS ajustes (clave TEXT PRIMARY KEY, valor TEXT)`);
   // Columnas nuevas (se agregan solas si la base ya existía)
   for (const col of ['asistentes TEXT', 'promo INTEGER DEFAULT 0', 'email_enviado BIGINT']) {
     try {

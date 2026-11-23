@@ -13,6 +13,9 @@
   #modal iframe { height: 70vh; border: 0; }
   .acciones { display: flex; gap: 6px; flex-wrap: wrap; }
   @media (max-width: 700px) { .hide-m { display: none; } }
+  .persona-fila { padding: 4px 0; border-top: 1px dashed var(--line); font-size: 13px; }
+  .ig.no { color: #b22d2d; font-weight: 700; }
+  .ig-alerta { background: #fde0e0; color: #b22d2d; font-weight: 700; font-size: 13px; padding: 4px 8px; border-radius: 8px; margin: 6px 0; display: inline-block; }
 </style>
 </head>
 <body>
@@ -36,6 +39,19 @@
     </div>
     <div class="stats" id="stats"></div>
     <div class="stats" id="tandas"></div>
+
+    <div class="card" id="igcard">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <h2 style="margin:0">📸 Seguidores de Instagram</h2>
+        <span id="igEstado" class="muted"></span>
+      </div>
+      <p class="muted" style="font-size:14px;margin:8px 0 10px">Subí la exportación de Instagram (el <b>.zip</b> completo o el archivo <b>followers_1.json</b>). Así cada compra te muestra si esa persona te sigue. Volvé a subirla cuando aceptes gente nueva.</p>
+      <div class="row" style="flex-wrap:wrap;align-items:center">
+        <input type="file" id="igArchivo" accept=".zip,.json,.html,application/zip,application/json,text/html" style="min-width:220px">
+        <button class="btn sm" id="igSubir" style="flex:0 0 auto">Subir lista</button>
+      </div>
+      <div id="igRes" style="margin-top:8px"></div>
+    </div>
 
     <div class="card">
       <div class="tabs" id="tabs">
@@ -90,7 +106,7 @@ $('salir').onclick = async () => { await fetch('/api/logout', { method: 'POST' }
 
 async function iniciar() {
   $('main').style.display = 'block';
-  await resumen(); await lista();
+  await resumen(); await lista(); estadoIG();
   setInterval(() => { resumen(); lista(); }, 20000);
 }
 
@@ -108,6 +124,47 @@ async function resumen() {
       <div class="l"><b style="color:var(--text)">Promos vendidas</b> · ${r.promo.cantidad} entradas x ${fmt(r.promo.precio)} (${esc(r.promo.tanda)})</div></div>` : '');
 }
 
+// ---- Instagram ----
+function igMarca(a) {
+  if (!a.instagram) return '<span class="muted">sin Instagram</span>';
+  const link = `<a href="https://instagram.com/${encodeURIComponent(a.instagram)}" target="_blank" rel="noopener">@${esc(a.instagram)}</a>`;
+  if (a.sigue === true) return `${link} <span class="ig ok" title="Te sigue">✅</span>`;
+  if (a.sigue === false) return `${link} <span class="ig no">⚠️ no te sigue</span>`;
+  return `${link} <span class="muted" title="Subí la lista de seguidores para verificar">· sin verificar</span>`;
+}
+function personasHtml(o) {
+  const as = o.asistentes || [];
+  if (!as.length) return '';
+  const nos = as.filter((a) => a.sigue === false).length;
+  const aviso = nos ? `<div class="ig-alerta">⚠️ ${nos === 1 ? '1 persona no te sigue' : nos + ' personas no te siguen'}</div>` : '';
+  const filas = as.map((a, i) => `<div class="persona-fila">${as.length > 1 ? (i + 1) + '. ' : ''}${esc(a.nombre)} ${esc(a.apellido)} · DNI ${esc(a.dni)}<br>${igMarca(a)}</div>`).join('');
+  return aviso + (as.length > 1 ? `<details ${nos ? 'open' : ''}><summary class="muted" style="cursor:pointer">Ver personas</summary>${filas}</details>` : filas);
+}
+async function estadoIG() {
+  try {
+    const d = await api('/api/admin/seguidores');
+    $('igEstado').innerHTML = d.cantidad
+      ? `<b>${d.cantidad.toLocaleString('es-AR')}</b> seguidores · actualizada ${fecha(d.actualizado)}`
+      : '<span style="color:var(--warn)">Todavía no subiste la lista</span>';
+  } catch {}
+}
+$('igSubir').onclick = async () => {
+  const f = $('igArchivo').files[0];
+  if (!f) return ($('igRes').innerHTML = '<span class="err">Elegí el archivo primero</span>');
+  $('igSubir').disabled = true; $('igSubir').textContent = 'Subiendo…'; $('igRes').textContent = '';
+  try {
+    const r = await fetch(`/api/admin/seguidores?nombre=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: f });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Error');
+    $('igRes').innerHTML = `<span style="color:var(--leaf);font-weight:700">✔ Lista actualizada: ${d.cantidad.toLocaleString('es-AR')} seguidores</span>`;
+    $('igArchivo').value = '';
+    estadoIG(); lista();
+  } catch (e) {
+    $('igRes').innerHTML = `<span class="err">${esc(e.message)}</span>`;
+  }
+  $('igSubir').disabled = false; $('igSubir').textContent = 'Subir lista';
+};
+
 async function lista() {
   ordenes = await api(`/api/admin/ordenes?filtro=${filtro}&q=${encodeURIComponent($('buscar').value)}`);
   const est = { pagado: 'Pagada', pendiente: 'Pendiente', rechazado: 'Rechazada', vencido: 'Vencida' };
@@ -116,7 +173,7 @@ async function lista() {
     <td>${fecha(o.created_at)}</td>
     <td><b>${esc(o.nombre)}</b><div class="muted">${esc(o.email)} · DNI ${esc(o.dni)}${o.telefono ? ' · ' + esc(o.telefono) : ''}</div></td>
     <td>${o.cantidad} × ${esc(o.tipoNombre)}${o.promo ? ' <span class="pill pendiente">PROMO</span>' : ''}<div class="muted">${fmt(o.total)}</div>
-      ${o.asistentes && o.asistentes.length > 1 ? `<details><summary class="muted" style="cursor:pointer">Ver personas</summary>${o.asistentes.map((a, i) => `<div>${i + 1}. ${esc(a.nombre)} ${esc(a.apellido)} · DNI ${esc(a.dni)}</div>`).join('')}</details>` : ''}</td>
+      ${personasHtml(o)}</td>
     <td class="hide-m">${met[o.metodo] || o.metodo}${o.nota_pago ? `<div class="muted">${esc(o.nota_pago)}</div>` : ''}</td>
     <td><span class="pill ${o.estado}">${est[o.estado] || o.estado}</span></td>
     <td><div class="acciones">
@@ -130,7 +187,16 @@ async function lista() {
 $('lista').onclick = async (e) => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.ver) verComprobante(b.dataset.ver);
-  if (b.dataset.ap) { b.disabled = true; await api(`/api/admin/ordenes/${b.dataset.ap}/aprobar`, { method: 'POST' }); cerrarModal(); resumen(); lista(); }
+  if (b.dataset.ap) {
+    const o = ordenes.find((x) => x.id === b.dataset.ap);
+    const nos = (o?.asistentes || []).filter((a) => a.sigue === false).length;
+    if (nos && !b.dataset.seguro) {
+      b.dataset.seguro = 1; b.textContent = `⚠️ ${nos} no te ${nos === 1 ? 'sigue' : 'siguen'}. ¿Aprobar igual?`;
+      setTimeout(() => { delete b.dataset.seguro; b.textContent = 'Aprobar'; }, 4000);
+      return;
+    }
+    b.disabled = true; await api(`/api/admin/ordenes/${b.dataset.ap}/aprobar`, { method: 'POST' }); cerrarModal(); resumen(); lista();
+  }
   if (b.dataset.re) { if (!confirmar(b)) return; await api(`/api/admin/ordenes/${b.dataset.re}/rechazar`, { method: 'POST' }); cerrarModal(); resumen(); lista(); }
   if (b.dataset.mail) {
     b.disabled = true; b.textContent = 'Enviando…';
@@ -147,7 +213,7 @@ async function verComprobante(id) {
   const r = await fetch(`/api/admin/ordenes/${id}/comprobante`);
   const blob = await r.blob(); const url = URL.createObjectURL(blob);
   $('mbox').innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-      <div><b>${esc(o.nombre)}</b> · debe transferir <b>${fmt(o.total)}</b>${o.nota_pago ? `<div class="muted">${esc(o.nota_pago)}</div>` : ''}</div>
+      <div><b>${esc(o.nombre)}</b> · debe transferir <b>${fmt(o.total)}</b>${o.nota_pago ? `<div class="muted">${esc(o.nota_pago)}</div>` : ''}<div style="margin-top:6px;font-size:14px">${personasHtml(o)}</div></div>
       <button class="btn sec sm" id="mcerrar">Cerrar</button></div>
     ${blob.type === 'application/pdf' ? `<iframe src="${url}"></iframe>` : `<img src="${url}">`}
     ${o.estado === 'pendiente' ? `<div class="row" style="margin-top:12px" id="macc"><button class="btn ok" data-ap="${id}">Aprobar</button><button class="btn bad" data-re="${id}">Rechazar</button></div>` : ''}`;

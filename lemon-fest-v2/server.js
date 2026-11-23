@@ -256,6 +256,7 @@ app.get('/api/evento', async (req, res) => {
     nombre: EVENTO.nombre, fecha: EVENTO.fecha, lugar: EVENTO.lugar, descripcion: EVENTO.descripcion,
     moneda: EVENTO.moneda, maxPorCompra: EVENTO.maxPorCompra,
     metodos: { mp: MP_ON, transfer: TRANSF_ON },
+    instagram: IG_CUENTA || null,
   };
   const v = await estadoVenta();
   out.estado = v.estado;
@@ -291,13 +292,15 @@ app.post('/api/ordenes', async (req, res) => {
     for (let i = 0; i < lista.length; i++) {
       const a = lista[i] || {};
       const nombre = limpio(a.nombre, 60), apellido = limpio(a.apellido, 60), dni = limpio(a.dni, 20).replace(/\D/g, '');
+      const instagram = normalizarIG(a.instagram);
       const quien = cantidad > 1 ? ` (entrada ${i + 1})` : '';
       if (nombre.length < 2) return res.status(400).json({ error: `Falta el nombre${quien}` });
       if (apellido.length < 2) return res.status(400).json({ error: `Falta el apellido${quien}` });
       if (dni.length < 7 || dni.length > 9) return res.status(400).json({ error: `DNI inválido${quien}` });
+      if (!instagram) return res.status(400).json({ error: `Falta el Instagram${quien} (ej: @usuario)` });
       if (dnis.has(dni)) return res.status(400).json({ error: `El DNI ${dni} está repetido: cada entrada tiene que ser de una persona distinta` });
       dnis.add(dni);
-      asistentes.push({ nombre, apellido, dni });
+      asistentes.push({ nombre, apellido, dni, instagram });
     }
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).json({ error: 'Email inválido' });
     if (!((metodo === 'mp' && MP_ON) || (metodo === 'transfer' && TRANSF_ON))) return res.status(400).json({ error: 'Método de pago no disponible' });
@@ -494,6 +497,117 @@ app.get('/api/admin/resumen', requiere('admin'), async (req, res) => {
   });
 });
 
+// ---------- Instagram: seguidores de la cuenta (subidos desde la exportación oficial) ----------
+const IG_CUENTA = normalizarIG(process.env.INSTAGRAM_CUENTA || EVENTO.instagram || '');
+function normalizarIG(v) {
+  let s = String(v ?? '').trim().toLowerCase();
+  const m = s.match(/instagram\.com\/(?:_u\/)?([a-z0-9._]{1,30})/);
+  if (m) s = m[1];
+  s = s.replace(/^@+/, '').replace(/[\/?#].*$/, '').trim();
+  return /^[a-z0-9._]{1,30}$/.test(s) ? s : '';
+}
+
+// Lector mínimo de .zip (la exportación de Instagram viene en zip)
+function leerZip(buf) {
+  const zlib = require('zlib');
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 70000); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('El archivo no parece un .zip válido');
+  const total = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16);
+  const archivos = [];
+  for (let k = 0; k < total; k++) {
+    if (buf.readUInt32LE(p) !== 0x02014b50) break;
+    const metodo = buf.readUInt16LE(p + 10), comp = buf.readUInt32LE(p + 20);
+    const nLen = buf.readUInt16LE(p + 28), eLen = buf.readUInt16LE(p + 30), cLen = buf.readUInt16LE(p + 32);
+    const local = buf.readUInt32LE(p + 42);
+    const nombre = buf.slice(p + 46, p + 46 + nLen).toString('utf8');
+    archivos.push({
+      nombre,
+      leer: () => {
+        const ln = buf.readUInt16LE(local + 26), le = buf.readUInt16LE(local + 28);
+        const datos = buf.slice(local + 30 + ln + le, local + 30 + ln + le + comp);
+        return metodo === 0 ? datos : zlib.inflateRawSync(datos);
+      },
+    });
+    p += 46 + nLen + eLen + cLen;
+  }
+  return archivos;
+}
+
+// Saca los usuarios de un archivo de seguidores (JSON o HTML de Instagram)
+function usuariosDeTexto(txt) {
+  const set = new Set();
+  const add = (u) => { const n = normalizarIG(u); if (n) set.add(n); };
+  try {
+    const recorrer = (x) => {
+      if (Array.isArray(x)) return x.forEach(recorrer);
+      if (x && typeof x === 'object') {
+        if (Array.isArray(x.string_list_data)) {
+          for (const d of x.string_list_data) { if (d.value) add(d.value); else if (d.href) add(d.href); }
+          if (!x.string_list_data.some((d) => d.value) && x.title) add(x.title);
+          return;
+        }
+        Object.values(x).forEach(recorrer);
+      }
+    };
+    recorrer(JSON.parse(txt));
+    if (set.size) return set;
+  } catch {}
+  for (const m of txt.matchAll(/instagram\.com\/(?:_u\/)?([A-Za-z0-9._]{1,30})/g)) add(m[1]);
+  ['accounts', 'explore', 'p', 'reel', 'stories', 'about', 'legal', 'direct'].forEach((x) => set.delete(x));
+  return set;
+}
+
+function extraerSeguidores(buf, nombreArchivo) {
+  const esZip = buf.length > 4 && buf.readUInt32LE(0) === 0x04034b50;
+  if (!esZip) return { usuarios: usuariosDeTexto(buf.toString('utf8')), archivos: [nombreArchivo || 'archivo'] };
+  const todos = leerZip(buf);
+  const elegidos = todos.filter((f) => /(^|\/)followers(_\d+)?\.(json|html)$/i.test(f.nombre));
+  if (!elegidos.length) throw new Error('En el zip no encontré el archivo de seguidores (followers_1.json). ¿Elegiste "Seguidores y seguidos" al exportar?');
+  const usuarios = new Set();
+  for (const f of elegidos) for (const u of usuariosDeTexto(f.leer().toString('utf8'))) usuarios.add(u);
+  return { usuarios, archivos: elegidos.map((f) => f.nombre.split('/').pop()) };
+}
+
+let cacheSeguidores = null;
+async function seguidores() {
+  if (cacheSeguidores) return cacheSeguidores;
+  const rows = await db.all(`SELECT username FROM ig_seguidores`);
+  const meta = (await db.all(`SELECT valor FROM ajustes WHERE clave = 'ig_actualizado'`))[0];
+  cacheSeguidores = { set: new Set(rows.map((r) => r.username)), actualizado: meta ? Number(meta.valor) : null };
+  return cacheSeguidores;
+}
+
+app.post('/api/admin/seguidores', requiere('admin'), express.raw({ type: () => true, limit: '120mb' }), async (req, res) => {
+  try {
+    if (!req.body || !req.body.length) return res.status(400).json({ error: 'No llegó ningún archivo' });
+    const { usuarios, archivos } = extraerSeguidores(req.body, req.query.nombre);
+    if (usuarios.size === 0) return res.status(400).json({ error: 'No encontré seguidores en ese archivo. Subí el .zip de la exportación o el followers_1.json' });
+    await db.all(`DELETE FROM ig_seguidores`);
+    const lista = [...usuarios];
+    for (let i = 0; i < lista.length; i += 400) {
+      const parte = lista.slice(i, i + 400);
+      await db.all(`INSERT INTO ig_seguidores (username) VALUES ${parte.map((_, j) => `($${j + 1})`).join(',')}`, parte);
+    }
+    await db.all(`DELETE FROM ajustes WHERE clave = 'ig_actualizado'`);
+    await db.all(`INSERT INTO ajustes (clave, valor) VALUES ('ig_actualizado', $1)`, [String(now())]);
+    cacheSeguidores = null;
+    console.log(`📸 Lista de seguidores actualizada: ${lista.length} (${archivos.join(', ')})`);
+    res.json({ ok: true, cantidad: lista.length, archivos });
+  } catch (e) {
+    console.error('seguidores', e.message);
+    res.status(400).json({ error: e.message || 'No se pudo leer el archivo' });
+  }
+});
+
+app.get('/api/admin/seguidores', requiere('admin'), async (req, res) => {
+  const s = await seguidores();
+  res.json({ cantidad: s.set.size, actualizado: s.actualizado, cuenta: IG_CUENTA || null });
+});
+
 app.get('/api/admin/ordenes', requiere('admin'), async (req, res) => {
   const filtro = req.query.filtro || 'revisar';
   const q = limpio(req.query.q, 60).toLowerCase();
@@ -513,7 +627,10 @@ app.get('/api/admin/ordenes', requiere('admin'), async (req, res) => {
     params
   );
   const parse = (s) => { try { return JSON.parse(s || '[]'); } catch { return []; } };
-  res.json(rows.map((r) => ({ ...r, asistentes: parse(r.asistentes), promo: Number(r.promo) === 1, email_enviado: r.email_enviado ? Number(r.email_enviado) : null, created_at: Number(r.created_at), paid_at: r.paid_at ? Number(r.paid_at) : null, tipoNombre: tipoPorId(r.tipo)?.nombre || r.tipo })));
+  const seg = await seguidores();
+  const hayLista = seg.set.size > 0;
+  const marcar = (lista) => lista.map((a) => ({ ...a, sigue: !a.instagram ? null : hayLista ? seg.set.has(a.instagram) : null }));
+  res.json(rows.map((r) => ({ ...r, asistentes: marcar(parse(r.asistentes)), promo: Number(r.promo) === 1, email_enviado: r.email_enviado ? Number(r.email_enviado) : null, created_at: Number(r.created_at), paid_at: r.paid_at ? Number(r.paid_at) : null, tipoNombre: tipoPorId(r.tipo)?.nombre || r.tipo })));
 });
 
 app.get('/api/admin/ordenes/:id/comprobante', requiere('admin'), async (req, res) => {
@@ -573,6 +690,7 @@ app.get('/api/admin/export.csv', requiere('admin'), async (req, res) => {
 db.init().then(() => {
   app.listen(PORT, () => {
     console.log(`🎉 ${EVENTO.nombre} corriendo en ${BASE_URL} (base de datos: ${db.kind()})`);
+    console.log(`   Instagram: ${IG_CUENTA ? '@' + IG_CUENTA : '(sin INSTAGRAM_CUENTA)'}`);
     console.log(`   Mercado Pago: ${MP_ON ? 'activo' : 'inactivo'} · Transferencia: ${TRANSF_ON ? 'activa' : 'inactiva'} · Mails: ${MAIL_ON ? 'activos (' + MAIL_DE + ')' : 'inactivos'}`);
   });
 });

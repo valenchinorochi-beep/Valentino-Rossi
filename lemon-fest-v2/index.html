@@ -37,6 +37,7 @@
 
     <h2 style="margin-top:22px">2. Datos de cada persona</h2>
     <p class="muted" style="font-size:13px;margin:-6px 0 4px">Cada entrada es personal: en la puerta se escanea el QR y se controla el DNI.</p>
+    <p id="aviso-ig" class="banner" style="display:none;margin:10px 0 0;font-size:14px"></p>
     <div id="personas"></div>
 
     <h2 style="margin-top:22px">3. Tu contacto</h2>
@@ -72,6 +73,10 @@ async function cargar() {
   $('ev-lugar').textContent = ev.lugar || '';
   $('ev-desc').textContent = ev.descripcion || '';
 
+  if (ev.instagram) {
+    $('aviso-ig').innerHTML = `📸 Cada persona tiene que <b>seguir a <a href="https://instagram.com/${esc(ev.instagram)}" target="_blank" rel="noopener">@${esc(ev.instagram)}</a></b> en Instagram. La cuenta es privada: si no te aceptamos todavía, mandá la solicitud antes de comprar.`;
+    $('aviso-ig').style.display = 'block';
+  }
   if (ev.estado === 'abierta') return mostrarVenta();
 
   const c = $('cerrado');
@@ -143,7 +148,7 @@ function mostrarVenta() {
 const datos = [];
 function guardarDatos() {
   document.querySelectorAll('.persona').forEach((el, i) => {
-    datos[i] = { nombre: el.querySelector('.p-nombre').value, apellido: el.querySelector('.p-apellido').value, dni: el.querySelector('.p-dni').value };
+    datos[i] = { nombre: el.querySelector('.p-nombre').value, apellido: el.querySelector('.p-apellido').value, dni: el.querySelector('.p-dni').value, instagram: el.querySelector('.p-ig').value };
   });
 }
 function cambiarCantidad() {
@@ -158,7 +163,10 @@ function cambiarCantidad() {
         <div><label>Nombre</label><input class="p-nombre" required value="${esc(d.nombre || '')}" ${i === 0 ? 'autocomplete="given-name"' : 'autocomplete="off"'}></div>
         <div><label>Apellido</label><input class="p-apellido" required value="${esc(d.apellido || '')}" ${i === 0 ? 'autocomplete="family-name"' : 'autocomplete="off"'}></div>
       </div>
-      <label>DNI</label><input class="p-dni" inputmode="numeric" required value="${esc(d.dni || '')}" autocomplete="off" placeholder="Sin puntos">
+      <div class="row">
+        <div><label>DNI</label><input class="p-dni" inputmode="numeric" required value="${esc(d.dni || '')}" autocomplete="off" placeholder="Sin puntos"></div>
+        <div><label>Instagram</label><input class="p-ig" required value="${esc(d.instagram || '')}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="@usuario"></div>
+      </div>
     </div>`;
   }
   $('personas').innerHTML = h;
