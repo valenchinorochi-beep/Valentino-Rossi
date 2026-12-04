@@ -24,7 +24,7 @@
   <div id="promo" class="card promo" style="display:none">
     <div class="promo-top"><span class="promo-tag">PROMO</span><span id="promo-quedan" class="muted"></span></div>
     <div class="promo-txt" id="promo-txt"></div>
-    <button type="button" class="btn sm" id="promo-btn">Quiero la promo</button>
+    <div id="promo-btns" class="row" style="flex-wrap:wrap;gap:8px"></div>
   </div>
 
   <form id="f" class="card" autocomplete="on" style="display:none">
@@ -116,12 +116,20 @@ function mostrarVenta() {
   // Mensajes especiales según la tanda
   if (ev.vendidas > 0) { $('aviso-vendidas').innerHTML = `🔥 Ya se vendieron <b>${ev.vendidas}</b> entradas`; $('aviso-vendidas').style.display = 'block'; }
   if (ev.quedan != null) { $('aviso-quedan').innerHTML = `⚠️ Quedan <b>${ev.quedan}</b> ${ev.quedan === 1 ? 'entrada disponible' : 'entradas disponibles'}`; $('aviso-quedan').style.display = 'block'; }
-  if (ev.promo) {
-    const p = ev.promo;
-    $('promo-txt').innerHTML = `<b>${p.cantidad} entradas por ${fmt(p.precio)}</b><br><span class="muted">Sale ${fmt(p.precio / p.cantidad)} cada una en vez de ${fmt(t.precio)}</span>`;
-    $('promo-quedan').textContent = p.quedan == null ? '👯 ¡Armá tu grupo!' : p.quedan === 1 ? '¡Queda 1 promo!' : `Quedan ${p.quedan} promos`;
+  const promos = ev.promos || (ev.promo ? [ev.promo] : []);
+  if (promos.length) {
+    $('promo-txt').innerHTML = promos.map((p) => `<div style="margin-bottom:4px"><b>${p.cantidad} entradas por ${fmt(p.precio)}</b> <span class="muted">· ${fmt(p.precio / p.cantidad)} c/u en vez de ${fmt(t.precio)}</span></div>`).join('');
+    const q = ev.promosQuedan ?? ev.promo?.quedan;
+    $('promo-quedan').textContent = q == null ? '👯 ¡Armá tu grupo!' : q === 1 ? '¡Queda 1 promo!' : `Quedan ${q} promos`;
     $('promo').style.display = 'block';
-    $('promo-btn').onclick = () => { $('cantidad').value = p.cantidad; cambiarCantidad(); $('personas').scrollIntoView({ behavior: 'smooth' }); };
+    $('promo-btns').innerHTML = '';
+    promos.filter((p) => p.cantidad <= (ev.maxCompra || 6)).forEach((p) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'btn sm'; b.style.flex = '0 0 auto';
+      b.textContent = promos.length > 1 ? `Somos ${p.cantidad}` : 'Quiero la promo';
+      b.onclick = () => { $('cantidad').value = p.cantidad; cambiarCantidad(); $('personas').scrollIntoView({ behavior: 'smooth' }); };
+      $('promo-btns').appendChild(b);
+    });
   }
 
   const max = ev.maxCompra || 1;
@@ -172,16 +180,33 @@ function cambiarCantidad() {
   $('personas').innerHTML = h;
   total();
 }
+// misma cuenta que el servidor: la combinación más barata de promos + sueltas
+function mejorPrecio(n) {
+  const promos = ev.promos || (ev.promo ? [ev.promo] : []);
+  const quedan = (ev.promosQuedan ?? ev.promo?.quedan) ?? Infinity;
+  let mejor = { total: n * ev.tanda.precio, packs: 0, detalle: [], sueltas: n };
+  const buscar = (i, resto, packs, total, det) => {
+    if (packs > quedan) return;
+    if (i === promos.length) {
+      const t = total + resto * ev.tanda.precio;
+      if (t < mejor.total || (t === mejor.total && packs > mejor.packs)) mejor = { total: t, packs, detalle: det.filter((d) => d.veces), sueltas: resto };
+      return;
+    }
+    const p = promos[i];
+    for (let k = 0; k * p.cantidad <= resto; k++) buscar(i + 1, resto - k * p.cantidad, packs + k, total + k * p.precio, [...det, { cantidad: p.cantidad, veces: k }]);
+  };
+  buscar(0, n, 0, 0, []);
+  return mejor;
+}
 function total() {
   const n = Number($('cantidad').value);
   const normal = ev.tanda.precio * n;
-  const p = ev.promo;
-  const packs = p ? Math.min(Math.floor(n / p.cantidad), p.quedan == null ? Infinity : p.quedan) : 0;
-  if (packs > 0) {
-    const resto = n - packs * p.cantidad;
-    const conPromo = packs * p.precio + resto * ev.tanda.precio;
-    $('total').innerHTML = `<s class="muted" style="font-weight:600;font-size:16px">${fmt(normal)}</s> ${fmt(conPromo)}`;
-    $('promo-aplicada').textContent = resto ? `🍋 ¡Promo aplicada! (${p.cantidad} en promo + ${resto} a ${fmt(ev.tanda.precio)})` : '🍋 ¡Promo aplicada!';
+  const m = mejorPrecio(n);
+  if (m.packs > 0) {
+    $('total').innerHTML = `<s class="muted" style="font-weight:600;font-size:16px">${fmt(normal)}</s> ${fmt(m.total)}`;
+    const partes = m.detalle.map((d) => (d.veces > 1 ? `${d.veces} promos de ${d.cantidad}` : `promo de ${d.cantidad}`));
+    if (m.sueltas) partes.push(`${m.sueltas} a ${fmt(ev.tanda.precio)}`);
+    $('promo-aplicada').textContent = partes.length > 1 || m.sueltas ? `🍋 ¡Promo aplicada! (${partes.join(' + ')})` : '🍋 ¡Promo aplicada!';
     $('promo-aplicada').style.display = 'block';
   } else {
     $('total').textContent = fmt(normal);

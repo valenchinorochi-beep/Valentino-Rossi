@@ -66,16 +66,25 @@ const TANDAS = EVENTO.tandas.map((t) => ({
 const PROMOS = [].concat(EVENTO.promos || [], EVENTO.promo ? [EVENTO.promo] : [])
   .filter((p) => p && p.tanda && p.cantidad > 1 && p.precio > 0)
   .map((p) => ({ ...p, maximo: Number.isFinite(Number(p.maximo)) && p.maximo !== null && p.maximo !== '' ? Number(p.maximo) : Infinity }));
-const promoDe = (tandaId) => PROMOS.find((p) => p.tanda === tandaId) || null;
-// Cuántos "packs" de promo entran en una compra de n entradas
-function packsPara(n, promo) {
-  if (!promo) return 0;
-  return Math.max(0, Math.min(Math.floor(n / promo.cantidad), promo.quedan ?? Infinity));
-}
-function totalCompra(n, tanda, promo) {
-  const packs = packsPara(n, promo);
-  if (!packs) return { packs: 0, total: n * tanda.precio };
-  return { packs, total: packs * promo.precio + (n - packs * promo.cantidad) * tanda.precio };
+const promosDe = (tandaId) => PROMOS.filter((p) => p.tanda === tandaId);
+// Mejor combinación de promos + entradas sueltas para n entradas (la más barata para el comprador).
+// promos: [{ cantidad, precio }], quedan: cuántos packs de promo quedan en total para esa tanda
+function totalCompra(n, tanda, promos = [], quedan = Infinity) {
+  let mejor = { total: n * tanda.precio, packs: 0, detalle: [], sueltas: n };
+  const buscar = (i, resto, packs, total, detalle) => {
+    if (packs > quedan) return;
+    if (i === promos.length) {
+      const t = total + resto * tanda.precio;
+      if (t < mejor.total || (t === mejor.total && packs > mejor.packs)) mejor = { total: t, packs, detalle: detalle.filter((d) => d.veces), sueltas: resto };
+      return;
+    }
+    const p = promos[i];
+    for (let k = 0; k * p.cantidad <= resto; k++) {
+      buscar(i + 1, resto - k * p.cantidad, packs + k, total + k * p.precio, [...detalle, { cantidad: p.cantidad, precio: p.precio, veces: k }]);
+    }
+  };
+  buscar(0, n, 0, 0, []);
+  return mejor;
 }
 const INVITACION = { id: 'invitacion', nombre: 'Invitación', precio: 0 };
 const tipoPorId = (id) => (id === INVITACION.id ? INVITACION : TANDAS.find((t) => t.id === id));
@@ -110,10 +119,15 @@ async function estadoVenta() {
     // La 1ra tanda abre en su fecha. Las demás abren en su fecha o antes, si la anterior se agotó.
     if (t < tanda.inicio && i === 0) return { estado: 'proxima', abre: tanda.inicio };
     const res = { estado: 'abierta', tanda, indice: i, restantes, siguiente: TANDAS[i + 1] || null };
-    const pr = promoDe(tanda.id);
-    if (pr && restantes >= pr.cantidad) {
-      const quedan = pr.maximo === Infinity ? Infinity : pr.maximo - (await promosUsadas(tanda.id));
-      if (quedan > 0) res.promo = { cantidad: pr.cantidad, precio: pr.precio, quedan };
+    const prs = promosDe(tanda.id).filter((p) => restantes >= p.cantidad);
+    if (prs.length) {
+      const maximo = Math.min(...prs.map((p) => p.maximo));
+      const quedan = maximo === Infinity ? Infinity : maximo - (await promosUsadas(tanda.id));
+      if (quedan > 0) {
+        res.promos = prs.map((p) => ({ cantidad: p.cantidad, precio: p.precio })).sort((a, b) => a.cantidad - b.cantidad);
+        res.promosQuedan = quedan;
+        res.promo = { ...res.promos[res.promos.length - 1], quedan };
+      }
     }
     return res;
   }
@@ -286,7 +300,12 @@ app.get('/api/evento', async (req, res) => {
       out.vendidas = Number(r[0].n);
     }
     if (EVENTO.mostrarQuedanEn === t.id) out.quedan = v.restantes;
-    if (v.promo) out.promo = { ...v.promo, quedan: v.promo.quedan === Infinity ? null : v.promo.quedan };
+    if (v.promos) {
+      const q = v.promosQuedan === Infinity ? null : v.promosQuedan;
+      out.promos = v.promos;
+      out.promosQuedan = q;
+      out.promo = { ...v.promo, quedan: q };
+    }
   }
   res.json(out);
 });
@@ -325,7 +344,7 @@ app.post('/api/ordenes', async (req, res) => {
     if (v.estado !== 'abierta') return res.status(400).json({ error: 'La venta no está abierta en este momento' });
     const tipo = v.tanda;
     if (cantidad > v.restantes) return res.status(409).json({ error: `Solo quedan ${v.restantes} entradas a este precio` });
-    const { packs, total } = totalCompra(cantidad, tipo, v.promo);
+    const { packs, total, detalle, sueltas } = totalCompra(cantidad, tipo, v.promos || [], v.promosQuedan ?? Infinity);
     const esPromo = packs > 0;
 
     const id = nuevoId();
@@ -342,8 +361,8 @@ app.post('/api/ordenes', async (req, res) => {
     // Mercado Pago Checkout Pro
     const pref = {
       items: [
-        ...(packs ? [{ id: 'promo', title: `${EVENTO.nombre} - Promo ${v.promo.cantidad} entradas (${tipo.nombre})`, quantity: packs, unit_price: v.promo.precio, currency_id: EVENTO.moneda || 'ARS' }] : []),
-        ...(cantidad - packs * (v.promo?.cantidad || 0) > 0 ? [{ id: tipo.id, title: `${EVENTO.nombre} - Entrada (${tipo.nombre})`, quantity: cantidad - packs * (v.promo?.cantidad || 0), unit_price: tipo.precio, currency_id: EVENTO.moneda || 'ARS' }] : []),
+        ...detalle.map((d) => ({ id: 'promo' + d.cantidad, title: `${EVENTO.nombre} - Promo ${d.cantidad} entradas (${tipo.nombre})`, quantity: d.veces, unit_price: d.precio, currency_id: EVENTO.moneda || 'ARS' })),
+        ...(sueltas > 0 ? [{ id: tipo.id, title: `${EVENTO.nombre} - Entrada (${tipo.nombre})`, quantity: sueltas, unit_price: tipo.precio, currency_id: EVENTO.moneda || 'ARS' }] : []),
       ],
       payer: { name: nombre, email },
       external_reference: id,
@@ -500,9 +519,11 @@ app.get('/api/admin/resumen', requiere('admin'), async (req, res) => {
     porTipo.push({ id: t.id, nombre: t.nombre, precio: t.precio, cupo: t.cupo || null, desde: t.desde, hasta: t.hasta, hastaTexto: t.desde ? textoHasta(t) : '', actual: v.tanda?.id === t.id, vendidas: Number(r[0].vendidas), ingresaron: Number(r[0].ingresaron) });
   }
   const promos = [];
-  for (const p of PROMOS) {
-    const r = await db.all(`SELECT COALESCE(SUM(promo),0) AS n FROM orders WHERE promo > 0 AND tipo = $1 AND estado = 'pagado'`, [p.tanda]);
-    promos.push({ usadas: Number(r[0].n), maximo: p.maximo === Infinity ? null : p.maximo, cantidad: p.cantidad, precio: p.precio, tanda: tipoPorId(p.tanda)?.nombre });
+  for (const tid of [...new Set(PROMOS.map((p) => p.tanda))]) {
+    const ps = promosDe(tid);
+    const r = await db.all(`SELECT COALESCE(SUM(promo),0) AS n FROM orders WHERE promo > 0 AND tipo = $1 AND estado = 'pagado'`, [tid]);
+    const maximo = Math.min(...ps.map((p) => p.maximo));
+    promos.push({ usadas: Number(r[0].n), maximo: maximo === Infinity ? null : maximo, detalle: ps.map((p) => ({ cantidad: p.cantidad, precio: p.precio })), cantidad: ps[0].cantidad, precio: ps[0].precio, tanda: tipoPorId(tid)?.nombre });
   }
   const promo = promos[0] || null;
   const tot = await db.all(`SELECT COUNT(*) AS vendidas, COUNT(used_at) AS ingresaron FROM tickets`);
