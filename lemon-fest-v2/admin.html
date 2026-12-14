@@ -37,23 +37,33 @@
         <button class="btn sec sm" id="salir">Salir</button>
       </div>
     </div>
+    <div class="tabs" id="vistas" style="margin-bottom:14px">
+      <button data-v="ventas" class="sel">📋 Ventas</button>
+      <button data-v="tragos">🍹 Tragos <span id="tragosCont"></span></button>
+    </div>
+    <div class="vista" data-v="ventas">
     <div class="stats" id="stats"></div>
     <div class="stats" id="tandas"></div>
+    </div>
 
-    <div class="card" id="tragoscard" style="display:none">
+    <div class="vista" data-v="tragos" style="display:none">
+    <div class="card" id="tragoscard">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
         <h2 style="margin:0">🍹 Tragos incluidos</h2>
         <span id="tragosEstado" class="muted"></span>
       </div>
-      <p class="muted" style="font-size:14px;margin:8px 0 10px">Personas que compraron la promo con trago. Marcá cuando se lo entregan (también se puede marcar desde el escáner).</p>
+      <p class="muted" style="font-size:14px;margin:8px 0 10px">Cada persona que compró una promo con trago aparece acá con su nombre apenas hace la compra. Cuando se confirma el pago ya podés marcar el trago como entregado (también desde el escáner).</p>
       <div class="tabs" id="tragosTabs" style="margin-bottom:8px">
         <button data-t="pendientes" class="sel">Falta entregar</button>
         <button data-t="entregados">Entregados</button>
+        <button data-t="sinpago">Pago sin confirmar</button>
         <button data-t="todos">Todos</button>
       </div>
       <input id="tragosBuscar" placeholder="Buscar por nombre, DNI o Instagram…" style="margin-bottom:8px">
       <div style="overflow-x:auto"><table><thead><tr><th>Persona</th><th class="hide-m">Estado</th><th>Trago</th></tr></thead><tbody id="tragosLista"></tbody></table></div>
     </div>
+    </div>
+    <div class="vista" data-v="ventas">
 
     <div class="card" id="igcard">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
@@ -88,6 +98,7 @@
       </div>
       <button class="btn" id="cCrear" style="margin-top:14px">Crear invitación</button>
       <div id="cRes" style="margin-top:10px"></div>
+    </div>
     </div>
   </div>
 </div>
@@ -161,19 +172,22 @@ async function cargarTragos() {
   try {
     const d = await api('/api/admin/tragos');
     tragos = d.lista;
-    $('tragoscard').style.display = d.total ? 'block' : 'none';
-    $('tragosEstado').innerHTML = `<b>${d.entregados}</b> entregados de <b>${d.total}</b>`;
+    $('tragosCont').textContent = tragos.length ? `(${tragos.length})` : '';
+    $('tragosEstado').innerHTML = `<b>${d.entregados}</b> entregados de <b>${d.total}</b>` + (d.pendientesPago ? ` · ${d.pendientesPago} con pago sin confirmar` : '');
     pintarTragos();
   } catch {}
 }
 function pintarTragos() {
   const q = $('tragosBuscar').value.trim().toLowerCase().replace(/^@/, '');
-  const lista = tragos.filter((x) => (filtroTragos === 'todos' || (filtroTragos === 'entregados' ? x.entregado : !x.entregado))
+  const lista = tragos.filter((x) => (filtroTragos === 'todos'
+      || (filtroTragos === 'sinpago' ? !x.pagado : x.pagado && (filtroTragos === 'entregados' ? x.entregado : !x.entregado)))
     && (!q || x.nombre.toLowerCase().includes(q) || String(x.dni).includes(q) || (x.instagram || '').includes(q)));
   $('tragosLista').innerHTML = lista.length ? lista.map((x) => `<tr>
-    <td><b>${esc(x.nombre)}</b><div class="muted">DNI ${esc(x.dni)}${x.instagram ? ' · @' + esc(x.instagram) : ''}</div></td>
+    <td><b>${esc(x.nombre)}</b><div class="muted">DNI ${esc(x.dni)}${x.instagram ? ' · @' + esc(x.instagram) : ''} · compra de ${x.grupo}</div></td>
     <td class="hide-m">${x.ingreso ? `<span class="pill pagado">Entró ${new Date(x.ingreso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</span>` : '<span class="muted">Todavía no entró</span>'}</td>
-    <td>${x.entregado
+    <td>${!x.pagado
+      ? `<span class="muted">⏳ ${x.comprobante ? 'Comprobante a revisar' : 'Falta pagar'}</span>`
+      : x.entregado
       ? `<span class="pill pagado">🍹 Entregado ${new Date(x.entregado).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</span> <button class="btn sec sm" data-trago="${esc(x.code)}" data-val="0">Deshacer</button>`
       : `<button class="btn ok sm" data-trago="${esc(x.code)}" data-val="1">🍹 Entregar</button>`}</td></tr>`).join('')
     : '<tr><td colspan="3" class="muted">No hay nadie acá.</td></tr>';
@@ -186,6 +200,12 @@ $('tragosLista').onclick = async (e) => {
 };
 $('tragosTabs').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; filtroTragos = b.dataset.t; [...$('tragosTabs').children].forEach((x) => x.classList.toggle('sel', x === b)); pintarTragos(); };
 $('tragosBuscar').oninput = pintarTragos;
+$('vistas').onclick = (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  [...$('vistas').children].forEach((x) => x.classList.toggle('sel', x === b));
+  document.querySelectorAll('.vista').forEach((v) => (v.style.display = v.dataset.v === b.dataset.v ? '' : 'none'));
+  if (b.dataset.v === 'tragos') cargarTragos();
+};
 
 async function estadoIG() {
   try {

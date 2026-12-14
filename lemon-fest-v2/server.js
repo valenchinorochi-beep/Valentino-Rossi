@@ -69,10 +69,33 @@ const PROMOS = [].concat(EVENTO.promos || [], EVENTO.promo ? [EVENTO.promo] : []
 const promosDe = (tandaId) => PROMOS.filter((p) => p.tanda === tandaId);
 // Regalo por entrada (ej. trago): solo si la tanda tiene una única promo y esa promo trae regalo.
 // Las primeras (packs × cantidad) entradas de la orden son las de la promo.
+// Cada pack de promo puede traer tragos: "tragosPorPack" (si no está, uno por persona).
+// Las entradas de la orden se reparten en orden: primero los packs, después las sueltas.
 function regaloDeEntrada(order, n) {
   const ps = promosDe(order.tipo);
-  if (ps.length !== 1 || !ps[0].regaloEntrada) return null;
-  return n <= Number(order.promo || 0) * ps[0].cantidad ? ps[0].regaloEntrada : null;
+  const packs = Number(order.promo || 0);
+  if (!packs || !ps.some((p) => p.regaloEntrada)) return null;
+  let detalle = null;
+  try { detalle = order.promo_detalle ? JSON.parse(order.promo_detalle) : null; } catch {}
+  if (!detalle) {
+    // órdenes viejas (sin detalle): se asume la promo con regalo más grande que entra en la compra
+    const p = ps.filter((x) => x.regaloEntrada && x.cantidad * packs <= (order.cantidad || Infinity)).sort((a, b) => b.cantidad - a.cantidad)[0];
+    if (!p) return null;
+    detalle = [{ cantidad: p.cantidad, veces: packs }];
+  }
+  let pos = 0;
+  for (const d of detalle) {
+    const p = ps.find((x) => x.cantidad === d.cantidad);
+    for (let k = 0; k < d.veces; k++) {
+      if (n > pos && n <= pos + d.cantidad) {
+        if (!p || !p.regaloEntrada) return null;
+        const tragos = p.tragosPorPack != null ? Number(p.tragosPorPack) : d.cantidad;
+        return n - pos <= tragos ? p.regaloEntrada : null;
+      }
+      pos += d.cantidad;
+    }
+  }
+  return null;
 }
 // Mejor combinación de promos + entradas sueltas para n entradas (la más barata para el comprador).
 // promos: [{ cantidad, precio }], quedan: cuántos packs de promo quedan en total para esa tanda
@@ -357,9 +380,9 @@ app.post('/api/ordenes', async (req, res) => {
     const id = nuevoId();
     const comprador = asistentes[0];
     await db.all(
-      `INSERT INTO orders (id, created_at, nombre, email, dni, telefono, tipo, cantidad, total, metodo, estado, asistentes, promo)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pendiente',$11,$12)`,
-      [id, now(), `${comprador.nombre} ${comprador.apellido}`, email, comprador.dni, telefono, tipo.id, cantidad, total, metodo, JSON.stringify(asistentes), packs]
+      `INSERT INTO orders (id, created_at, nombre, email, dni, telefono, tipo, cantidad, total, metodo, estado, asistentes, promo, promo_detalle)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pendiente',$11,$12,$13)`,
+      [id, now(), `${comprador.nombre} ${comprador.apellido}`, email, comprador.dni, telefono, tipo.id, cantidad, total, metodo, JSON.stringify(asistentes), packs, packs ? JSON.stringify(detalle.map((d) => ({ cantidad: d.cantidad, veces: d.veces }))) : null]
     );
     const nombre = `${comprador.nombre} ${comprador.apellido}`;
 
@@ -501,7 +524,7 @@ app.post('/api/scan', requiere('staff', 'admin'), async (req, res) => {
   );
   if (usados.length) {
     const t = usados[0];
-    const o = (await db.all(`SELECT cantidad, tipo, promo FROM orders WHERE id = $1`, [t.order_id]))[0];
+    const o = (await db.all(`SELECT cantidad, tipo, promo, promo_detalle FROM orders WHERE id = $1`, [t.order_id]))[0];
     return res.json({ resultado: 'valido', code: t.code, nombre: t.nombre, dni: t.dni, tipo: tipoPorId(t.tipo)?.nombre || t.tipo, n: t.n, de: o?.cantidad, regalo: o ? regaloDeEntrada(o, t.n) : null, tragoEntregado: !!t.trago_entregado });
   }
   const ex = await db.all(`SELECT * FROM tickets WHERE code = $1`, [code]);
@@ -522,26 +545,45 @@ app.get('/api/scan/stats', requiere('staff', 'admin'), async (req, res) => {
 const TANDAS_CON_REGALO = [...new Set(PROMOS.filter((p) => p.regaloEntrada).map((p) => p.tanda))];
 async function listaTragos() {
   if (!TANDAS_CON_REGALO.length) return [];
+  const ph = TANDAS_CON_REGALO.map((_, i) => '$' + (i + 1)).join(',');
+  const out = [];
+  // pagadas: cada entrada ya tiene su QR
   const rows = await db.all(
-    `SELECT t.code, t.n, t.nombre, t.dni, t.used_at, t.trago_entregado, o.id AS orden, o.tipo, o.promo, o.asistentes, o.email
+    `SELECT t.code, t.n, t.nombre, t.dni, t.used_at, t.trago_entregado, o.id AS orden, o.tipo, o.promo, o.promo_detalle, o.cantidad, o.asistentes, o.email
      FROM tickets t JOIN orders o ON o.id = t.order_id
-     WHERE o.estado = 'pagado' AND o.promo > 0 AND o.tipo IN (${TANDAS_CON_REGALO.map((_, i) => '$' + (i + 1)).join(',')})
+     WHERE o.estado = 'pagado' AND o.promo > 0 AND o.tipo IN (${ph})
      ORDER BY t.nombre`,
     TANDAS_CON_REGALO
   );
-  const out = [];
   for (const r of rows) {
-    const regalo = regaloDeEntrada({ tipo: r.tipo, promo: r.promo }, r.n);
+    const regalo = regaloDeEntrada({ tipo: r.tipo, promo: r.promo, promo_detalle: r.promo_detalle, cantidad: r.cantidad }, r.n);
     if (!regalo) continue;
     let ig = null;
     try { ig = (JSON.parse(r.asistentes || '[]')[r.n - 1] || {}).instagram || null; } catch {}
-    out.push({ code: r.code, nombre: r.nombre, dni: r.dni, instagram: ig, regalo, orden: r.orden, ingreso: r.used_at ? Number(r.used_at) : null, entregado: r.trago_entregado ? Number(r.trago_entregado) : null });
+    out.push({ code: r.code, nombre: r.nombre, dni: r.dni, instagram: ig, regalo, orden: r.orden, grupo: Number(r.cantidad), pagado: true, ingreso: r.used_at ? Number(r.used_at) : null, entregado: r.trago_entregado ? Number(r.trago_entregado) : null });
   }
+  // pendientes: el trago ya queda asignado a la persona apenas pone su nombre al comprar
+  const pend = await db.all(
+    `SELECT id, tipo, promo, promo_detalle, cantidad, asistentes, comprobante FROM orders
+     WHERE estado = 'pendiente' AND promo > 0 AND tipo IN (${ph})`,
+    TANDAS_CON_REGALO
+  );
+  for (const o of pend) {
+    let as = [];
+    try { as = JSON.parse(o.asistentes || '[]'); } catch {}
+    as.forEach((a, i) => {
+      const regalo = regaloDeEntrada(o, i + 1);
+      if (!regalo) return;
+      out.push({ code: null, nombre: [a.nombre, a.apellido].filter(Boolean).join(' '), dni: a.dni || '', instagram: a.instagram || null, regalo, orden: o.id, grupo: Number(o.cantidad), pagado: false, comprobante: !!o.comprobante, ingreso: null, entregado: null });
+    });
+  }
+  out.sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
   return out;
 }
 app.get('/api/admin/tragos', requiere('admin'), async (req, res) => {
   const lista = await listaTragos();
-  res.json({ lista, total: lista.length, entregados: lista.filter((x) => x.entregado).length });
+  const pagos = lista.filter((x) => x.pagado);
+  res.json({ lista, total: pagos.length, entregados: pagos.filter((x) => x.entregado).length, pendientesPago: lista.length - pagos.length });
 });
 // marcar / desmarcar (también lo puede hacer el staff desde el escáner)
 app.post('/api/tragos/:code', requiere('staff', 'admin'), async (req, res) => {
