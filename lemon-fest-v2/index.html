@@ -118,7 +118,7 @@ function mostrarVenta() {
   if (ev.quedan != null) { $('aviso-quedan').innerHTML = `⚠️ Quedan <b>${ev.quedan}</b> ${ev.quedan === 1 ? 'entrada disponible' : 'entradas disponibles'}`; $('aviso-quedan').style.display = 'block'; }
   const promos = ev.promos || (ev.promo ? [ev.promo] : []);
   if (promos.length) {
-    $('promo-txt').innerHTML = promos.map((p) => `<div style="margin-bottom:4px"><b>${p.cantidad} entradas por ${fmt(p.precio)}</b> <span class="muted">· ${fmt(p.precio / p.cantidad)} c/u en vez de ${fmt(t.precio)}</span></div>`).join('');
+    $('promo-txt').innerHTML = promos.map((p) => `<div style="margin-bottom:4px"><b>${p.cantidad} entradas por ${fmt(p.precio)}</b>${p.regalo ? ` <b style="color:var(--leaf)">${esc(p.regalo)}</b>` : ''} <span class="muted">· ${fmt(p.precio / p.cantidad)} c/u en vez de ${fmt(t.precio)}</span></div>`).join('');
     const q = ev.promosQuedan ?? ev.promo?.quedan;
     $('promo-quedan').textContent = q == null ? '👯 ¡Armá tu grupo!' : q === 1 ? '¡Queda 1 promo!' : `Quedan ${q} promos`;
     $('promo').style.display = 'block';

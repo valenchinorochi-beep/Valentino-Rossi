@@ -71,6 +71,11 @@ async function init() {
       if (!/duplicate column/i.test(e.message)) throw e;
     }
   }
+  try {
+    await impl.all(`ALTER TABLE tickets ADD COLUMN ${impl.kind === 'postgres' ? 'IF NOT EXISTS ' : ''}trago_entregado BIGINT`);
+  } catch (e) {
+    if (!/duplicate column/i.test(e.message)) throw e;
+  }
 }
 
 module.exports = { all: (s, p) => impl.all(s, p), init, kind: () => impl.kind };

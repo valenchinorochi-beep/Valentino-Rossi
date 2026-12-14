@@ -20,7 +20,7 @@
   #res .ico { font-size: 110px; line-height: 1; }
   #res .t { font-size: 40px; font-weight: 900; margin: 10px 0; letter-spacing: -0.02em; }
   #res .d { font-size: 22px; font-weight: 600; }
-  #res .s { font-size: 17px; opacity: .9; margin-top: 8px; }
+  #res .s { font-size: 17px; opacity: .9; margin-top: 8px; white-space: pre-line; }
   #res .tap { position: absolute; bottom: 30px; opacity: .8; font-size: 15px; }
 </style>
 </head>
@@ -48,7 +48,7 @@
   </div>
 </div>
 
-<div id="res"><div class="ico"></div><div class="t"></div><div class="d"></div><div class="s"></div><div class="tap">Tocá para seguir escaneando</div></div>
+<div id="res"><div class="ico"></div><div class="t"></div><div class="d"></div><div class="s"></div><button id="btnTrago" style="display:none;margin-top:18px;padding:16px 24px;font-size:20px;font-weight:900;border:0;border-radius:14px;background:#fff;color:#12804c">🍹 Entregar trago</button><div class="tap">Tocá para seguir escaneando</div></div>
 
 <script src="/vendor/html5-qrcode.min.js"></script>
 <script>
@@ -124,7 +124,7 @@ function mostrar(d) {
   const res = $('res');
   res.className = d.resultado === 'error' ? 'invalido' : d.resultado;
   const [ico, t, det, s] = {
-    valido: ['✅', 'VÁLIDA', `${d.nombre}`, `${d.tipo} · DNI ${d.dni}${d.de > 1 ? ` · entrada ${d.n} de ${d.de}` : ''}`],
+    valido: ['✅', 'VÁLIDA', `${d.nombre}`, `${d.tipo} · DNI ${d.dni}${d.de > 1 ? ` · entrada ${d.n} de ${d.de}` : ''}${d.regalo ? `\n${d.regalo.toUpperCase()}` : ''}`],
     usado: ['⛔', 'YA USADA', `${d.nombre}`, `Ingresó a las ${new Date(d.usadoEn).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })} · ${d.tipo} · DNI ${d.dni}`],
     invalido: ['❌', 'NO VÁLIDA', 'Este QR no es una entrada de la fiesta', ''],
     error: ['⚠️', 'SIN CONEXIÓN', 'No se pudo verificar', 'Revisá internet e intentá de nuevo'],
@@ -134,8 +134,19 @@ function mostrar(d) {
   res.querySelector('.d').textContent = det;
   res.querySelector('.s').textContent = s;
   res.style.display = 'flex';
+  const bt = $('btnTrago');
+  if (d.resultado === 'valido' && d.regalo) {
+    bt.style.display = 'inline-block';
+    bt.disabled = !!d.tragoEntregado;
+    bt.textContent = d.tragoEntregado ? '🍹 Trago ya entregado' : '🍹 Entregar trago';
+    bt.onclick = async (ev) => {
+      ev.stopPropagation(); bt.disabled = true;
+      const r = await fetch(`/api/tragos/${encodeURIComponent(d.code)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ entregado: true }) });
+      bt.textContent = r.ok ? '✔ Trago entregado' : 'Error, probá de nuevo'; if (!r.ok) bt.disabled = false;
+    };
+  } else bt.style.display = 'none';
   beep(d.resultado === 'valido');
-  if (d.resultado === 'valido') { stats(); cierre = setTimeout(cerrar, 2500); }
+  if (d.resultado === 'valido') { stats(); if (!d.regalo) cierre = setTimeout(cerrar, 2500); }
 }
 
 function cerrar() {

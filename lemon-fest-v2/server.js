@@ -67,6 +67,13 @@ const PROMOS = [].concat(EVENTO.promos || [], EVENTO.promo ? [EVENTO.promo] : []
   .filter((p) => p && p.tanda && p.cantidad > 1 && p.precio > 0)
   .map((p) => ({ ...p, maximo: Number.isFinite(Number(p.maximo)) && p.maximo !== null && p.maximo !== '' ? Number(p.maximo) : Infinity }));
 const promosDe = (tandaId) => PROMOS.filter((p) => p.tanda === tandaId);
+// Regalo por entrada (ej. trago): solo si la tanda tiene una única promo y esa promo trae regalo.
+// Las primeras (packs × cantidad) entradas de la orden son las de la promo.
+function regaloDeEntrada(order, n) {
+  const ps = promosDe(order.tipo);
+  if (ps.length !== 1 || !ps[0].regaloEntrada) return null;
+  return n <= Number(order.promo || 0) * ps[0].cantidad ? ps[0].regaloEntrada : null;
+}
 // Mejor combinación de promos + entradas sueltas para n entradas (la más barata para el comprador).
 // promos: [{ cantidad, precio }], quedan: cuántos packs de promo quedan en total para esa tanda
 function totalCompra(n, tanda, promos = [], quedan = Infinity) {
@@ -124,7 +131,7 @@ async function estadoVenta() {
       const maximo = Math.min(...prs.map((p) => p.maximo));
       const quedan = maximo === Infinity ? Infinity : maximo - (await promosUsadas(tanda.id));
       if (quedan > 0) {
-        res.promos = prs.map((p) => ({ cantidad: p.cantidad, precio: p.precio })).sort((a, b) => a.cantidad - b.cantidad);
+        res.promos = prs.map((p) => ({ cantidad: p.cantidad, precio: p.precio, regalo: p.regalo || null })).sort((a, b) => a.cantidad - b.cantidad);
         res.promosQuedan = quedan;
         res.promo = { ...res.promos[res.promos.length - 1], quedan };
       }
@@ -189,7 +196,7 @@ async function enviarEntradasPorMail(orderId) {
     adjuntos.push({ name: `entrada-${t.n}-${nombreArchivo(t.nombre)}.png`, content: png.toString('base64') });
   }
   const filas = ts.map((t) => `<tr><td style="padding:8px 12px;border-bottom:1px solid #f0e6bf"><b>Entrada ${t.n}</b></td>
-    <td style="padding:8px 12px;border-bottom:1px solid #f0e6bf">${escHtml(t.nombre)}<br><span style="color:#6d7566">DNI ${escHtml(t.dni)}</span></td>
+    <td style="padding:8px 12px;border-bottom:1px solid #f0e6bf">${escHtml(t.nombre)}<br><span style="color:#6d7566">DNI ${escHtml(t.dni)}</span>${regaloDeEntrada(o, t.n) ? `<br><b style="color:#3f7d34">${escHtml(regaloDeEntrada(o, t.n))}</b>` : ''}</td>
     <td style="padding:8px 12px;border-bottom:1px solid #f0e6bf;color:#6d7566;font-size:13px">entrada-${t.n}-${escHtml(nombreArchivo(t.nombre))}.png</td></tr>`).join('');
   const html = `<!doctype html><html><body style="margin:0;background:#fffbea;font-family:Arial,Helvetica,sans-serif;color:#22301f">
   <div style="max-width:560px;margin:0 auto;padding:24px 16px">
@@ -455,7 +462,7 @@ async function ordenPublica(o) {
     const ts = await db.all(`SELECT code, n, used_at, nombre, dni FROM tickets WHERE order_id = $1 ORDER BY n`, [o.id]);
     out.tickets = [];
     for (const t of ts) {
-      out.tickets.push({ n: t.n, code: t.code, nombre: t.nombre, dni: t.dni, usado: !!t.used_at, qr: await QRCode.toDataURL(t.code, { width: 480, margin: 2, errorCorrectionLevel: 'M' }) });
+      out.tickets.push({ n: t.n, code: t.code, nombre: t.nombre, dni: t.dni, usado: !!t.used_at, regalo: regaloDeEntrada(o, t.n), qr: await QRCode.toDataURL(t.code, { width: 480, margin: 2, errorCorrectionLevel: 'M' }) });
     }
   }
   return out;
@@ -494,8 +501,8 @@ app.post('/api/scan', requiere('staff', 'admin'), async (req, res) => {
   );
   if (usados.length) {
     const t = usados[0];
-    const o = (await db.all(`SELECT cantidad FROM orders WHERE id = $1`, [t.order_id]))[0];
-    return res.json({ resultado: 'valido', nombre: t.nombre, dni: t.dni, tipo: tipoPorId(t.tipo)?.nombre || t.tipo, n: t.n, de: o?.cantidad });
+    const o = (await db.all(`SELECT cantidad, tipo, promo FROM orders WHERE id = $1`, [t.order_id]))[0];
+    return res.json({ resultado: 'valido', code: t.code, nombre: t.nombre, dni: t.dni, tipo: tipoPorId(t.tipo)?.nombre || t.tipo, n: t.n, de: o?.cantidad, regalo: o ? regaloDeEntrada(o, t.n) : null, tragoEntregado: !!t.trago_entregado });
   }
   const ex = await db.all(`SELECT * FROM tickets WHERE code = $1`, [code]);
   if (ex.length) {
@@ -511,6 +518,39 @@ app.get('/api/scan/stats', requiere('staff', 'admin'), async (req, res) => {
 });
 
 // ---------- Admin ----------
+// ---------- Tragos incluidos (promos con regalo) ----------
+const TANDAS_CON_REGALO = [...new Set(PROMOS.filter((p) => p.regaloEntrada).map((p) => p.tanda))];
+async function listaTragos() {
+  if (!TANDAS_CON_REGALO.length) return [];
+  const rows = await db.all(
+    `SELECT t.code, t.n, t.nombre, t.dni, t.used_at, t.trago_entregado, o.id AS orden, o.tipo, o.promo, o.asistentes, o.email
+     FROM tickets t JOIN orders o ON o.id = t.order_id
+     WHERE o.estado = 'pagado' AND o.promo > 0 AND o.tipo IN (${TANDAS_CON_REGALO.map((_, i) => '$' + (i + 1)).join(',')})
+     ORDER BY t.nombre`,
+    TANDAS_CON_REGALO
+  );
+  const out = [];
+  for (const r of rows) {
+    const regalo = regaloDeEntrada({ tipo: r.tipo, promo: r.promo }, r.n);
+    if (!regalo) continue;
+    let ig = null;
+    try { ig = (JSON.parse(r.asistentes || '[]')[r.n - 1] || {}).instagram || null; } catch {}
+    out.push({ code: r.code, nombre: r.nombre, dni: r.dni, instagram: ig, regalo, orden: r.orden, ingreso: r.used_at ? Number(r.used_at) : null, entregado: r.trago_entregado ? Number(r.trago_entregado) : null });
+  }
+  return out;
+}
+app.get('/api/admin/tragos', requiere('admin'), async (req, res) => {
+  const lista = await listaTragos();
+  res.json({ lista, total: lista.length, entregados: lista.filter((x) => x.entregado).length });
+});
+// marcar / desmarcar (también lo puede hacer el staff desde el escáner)
+app.post('/api/tragos/:code', requiere('staff', 'admin'), async (req, res) => {
+  const entregar = req.body?.entregado !== false;
+  const rows = await db.all(`UPDATE tickets SET trago_entregado = $2 WHERE code = $1 RETURNING code, trago_entregado`, [req.params.code, entregar ? now() : null]);
+  if (!rows.length) return res.status(404).json({ error: 'Entrada no encontrada' });
+  res.json({ ok: true, entregado: !!rows[0].trago_entregado });
+});
+
 app.get('/api/admin/resumen', requiere('admin'), async (req, res) => {
   const porTipo = [];
   const v = await estadoVenta();

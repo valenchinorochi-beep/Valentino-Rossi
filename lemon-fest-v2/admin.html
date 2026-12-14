@@ -40,6 +40,21 @@
     <div class="stats" id="stats"></div>
     <div class="stats" id="tandas"></div>
 
+    <div class="card" id="tragoscard" style="display:none">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <h2 style="margin:0">🍹 Tragos incluidos</h2>
+        <span id="tragosEstado" class="muted"></span>
+      </div>
+      <p class="muted" style="font-size:14px;margin:8px 0 10px">Personas que compraron la promo con trago. Marcá cuando se lo entregan (también se puede marcar desde el escáner).</p>
+      <div class="tabs" id="tragosTabs" style="margin-bottom:8px">
+        <button data-t="pendientes" class="sel">Falta entregar</button>
+        <button data-t="entregados">Entregados</button>
+        <button data-t="todos">Todos</button>
+      </div>
+      <input id="tragosBuscar" placeholder="Buscar por nombre, DNI o Instagram…" style="margin-bottom:8px">
+      <div style="overflow-x:auto"><table><thead><tr><th>Persona</th><th class="hide-m">Estado</th><th>Trago</th></tr></thead><tbody id="tragosLista"></tbody></table></div>
+    </div>
+
     <div class="card" id="igcard">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
         <h2 style="margin:0">📸 Seguidores de Instagram</h2>
@@ -106,8 +121,8 @@ $('salir').onclick = async () => { await fetch('/api/logout', { method: 'POST' }
 
 async function iniciar() {
   $('main').style.display = 'block';
-  await resumen(); await lista(); estadoIG();
-  setInterval(() => { resumen(); lista(); }, 20000);
+  await resumen(); await lista(); estadoIG(); cargarTragos();
+  setInterval(() => { resumen(); lista(); cargarTragos(); }, 20000);
 }
 
 async function resumen() {
@@ -140,6 +155,38 @@ function personasHtml(o) {
   const filas = as.map((a, i) => `<div class="persona-fila">${as.length > 1 ? (i + 1) + '. ' : ''}${esc(a.nombre)} ${esc(a.apellido)} · DNI ${esc(a.dni)}<br>${igMarca(a)}</div>`).join('');
   return aviso + (as.length > 1 ? `<details ${nos ? 'open' : ''}><summary class="muted" style="cursor:pointer">Ver personas</summary>${filas}</details>` : filas);
 }
+// ---- Tragos ----
+let tragos = [], filtroTragos = 'pendientes';
+async function cargarTragos() {
+  try {
+    const d = await api('/api/admin/tragos');
+    tragos = d.lista;
+    $('tragoscard').style.display = d.total ? 'block' : 'none';
+    $('tragosEstado').innerHTML = `<b>${d.entregados}</b> entregados de <b>${d.total}</b>`;
+    pintarTragos();
+  } catch {}
+}
+function pintarTragos() {
+  const q = $('tragosBuscar').value.trim().toLowerCase().replace(/^@/, '');
+  const lista = tragos.filter((x) => (filtroTragos === 'todos' || (filtroTragos === 'entregados' ? x.entregado : !x.entregado))
+    && (!q || x.nombre.toLowerCase().includes(q) || String(x.dni).includes(q) || (x.instagram || '').includes(q)));
+  $('tragosLista').innerHTML = lista.length ? lista.map((x) => `<tr>
+    <td><b>${esc(x.nombre)}</b><div class="muted">DNI ${esc(x.dni)}${x.instagram ? ' · @' + esc(x.instagram) : ''}</div></td>
+    <td class="hide-m">${x.ingreso ? `<span class="pill pagado">Entró ${new Date(x.ingreso).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</span>` : '<span class="muted">Todavía no entró</span>'}</td>
+    <td>${x.entregado
+      ? `<span class="pill pagado">🍹 Entregado ${new Date(x.entregado).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}</span> <button class="btn sec sm" data-trago="${esc(x.code)}" data-val="0">Deshacer</button>`
+      : `<button class="btn ok sm" data-trago="${esc(x.code)}" data-val="1">🍹 Entregar</button>`}</td></tr>`).join('')
+    : '<tr><td colspan="3" class="muted">No hay nadie acá.</td></tr>';
+}
+$('tragosLista').onclick = async (e) => {
+  const b = e.target.closest('button[data-trago]'); if (!b) return;
+  b.disabled = true;
+  await api(`/api/tragos/${encodeURIComponent(b.dataset.trago)}`, { method: 'POST', body: JSON.stringify({ entregado: b.dataset.val === '1' }) });
+  cargarTragos();
+};
+$('tragosTabs').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; filtroTragos = b.dataset.t; [...$('tragosTabs').children].forEach((x) => x.classList.toggle('sel', x === b)); pintarTragos(); };
+$('tragosBuscar').oninput = pintarTragos;
+
 async function estadoIG() {
   try {
     const d = await api('/api/admin/seguidores');

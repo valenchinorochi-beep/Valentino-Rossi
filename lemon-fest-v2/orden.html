@@ -50,6 +50,7 @@ function render(o) {
         <h3>Entrada ${t.n} de ${o.cantidad} · ${esc(o.tipo)}</h3>
         <div style="font-size:18px;font-weight:700;margin-top:4px">${esc(t.nombre)}</div>
         <div>DNI ${esc(t.dni)}</div>
+        ${t.regalo ? `<div style="margin-top:6px;font-weight:800;color:#3f7d34">${esc(t.regalo)}</div>` : ''}
         <img src="${t.qr}" alt="QR de la entrada ${t.n}">
         <div class="code">${esc(t.code)}</div>
         ${t.usado ? '<p><b>Ya ingresó</b></p>' : ''}
