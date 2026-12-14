@@ -17,8 +17,8 @@
     { "tanda": "tanda2", "cantidad": 5, "precio": 50000, "maximo": null },
     { "tanda": "tanda3", "cantidad": 3, "precio": 37500, "maximo": null },
     { "tanda": "tanda3", "cantidad": 5, "precio": 62500, "maximo": null },
-    { "tanda": "tanda4", "cantidad": 5, "precio": 80000, "maximo": null, "regalo": "+ 5 tragos de regalo 🍹", "regaloEntrada": "🍹 Trago incluido" }
-    { "tanda": "tanda4", "cantidad": 4, "precio": 50000 , "maximo": null, "regalo": "+ 3 tragos de regalo 🍹", "regaloEntrada": "🍹 Trago incluido" }
+    { "tanda": "tanda4", "cantidad": 5, "precio": 80000, "maximo": null, "regalo": "+ 5 tragos de regalo 🍹", "regaloEntrada": "🍹 Trago incluido" },
+    { "tanda": "tanda4", "cantidad": 3, "precio": 50000, "maximo": null, "regalo": "+ 3 tragos de regalo 🍹", "regaloEntrada": "🍹 Trago incluido" }
   ],
   "mostrarVendidasEn": "",
   "mostrarQuedanEn": "",
