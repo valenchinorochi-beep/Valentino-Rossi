@@ -86,23 +86,28 @@ async function cargar() {
     c.innerHTML = `<div style="font-size:42px">🍋</div><div class="big">La venta arranca el ${esc(f)}</div>
       <div class="muted">Volvé ese día para sacar tu entrada.</div><div class="cuenta" id="cuenta"></div>`;
     cuentaRegresiva(ev.abre);
-  } else if (ev.estado === 'agotada') {
-    c.innerHTML = `<div style="font-size:42px">🍋</div><div class="big">Entradas agotadas</div>`;
   } else {
-    c.innerHTML = `<div style="font-size:42px">🍋</div><div class="big">La venta online terminó</div><div class="muted">¡Nos vemos en la fiesta!</div>`;
+    // Venta cerrada: SOLD OUT + cuenta regresiva hasta la fiesta
+    c.innerHTML = `<div style="font-size:42px">🍋</div>
+      <div class="big" style="font-size:44px;letter-spacing:2px;font-weight:900">SOLD OUT</div>
+      <div class="muted" id="cuentaTxt">Faltan para la fiesta</div><div class="cuenta" id="cuenta"></div>`;
+    cuentaRegresiva(INICIO_FIESTA, () => { $('cuentaTxt').textContent = '¡Arrancó la fiesta! 🍋'; $('cuenta').style.display = 'none'; });
   }
 }
 
-function cuentaRegresiva(hasta) {
+// Hora de la fiesta (hora Argentina) para la cuenta regresiva del SOLD OUT
+const INICIO_FIESTA = Date.parse('2026-12-19T23:00:00-03:00');
+
+function cuentaRegresiva(hasta, alTerminar) {
   const tick = () => {
     let s = Math.max(0, Math.floor((hasta - Date.now()) / 1000));
-    if (s === 0) return location.reload();
+    if (s === 0) { if (alTerminar) { clearInterval(iv); return alTerminar(); } return location.reload(); }
     const d = Math.floor(s / 86400); s %= 86400;
     const h = Math.floor(s / 3600); s %= 3600;
     const m = Math.floor(s / 60); s %= 60;
     $('cuenta').innerHTML = [[d, 'días'], [h, 'horas'], [m, 'min'], [s, 'seg']].map(([v, l]) => `<div><b>${v}</b><small>${l}</small></div>`).join('');
   };
-  tick(); setInterval(tick, 1000);
+  const iv = setInterval(tick, 1000); tick();
 }
 
 function mostrarVenta() {
